@@ -19,31 +19,42 @@ class RAGService:
         self._lock = asyncio.Lock()
 
     async def ensure_index(self):
-        if self.db.chunk_count():
+        if await self._index_matches_current_model():
             return
         async with self._lock:
-            if self.db.chunk_count():
+            if await self._index_matches_current_model():
                 return
             chunks = load_chunks(self.docs_dir)
             rows = []
-            for offset in range(0, len(chunks), 24):
-                batch = chunks[offset:offset + 24]
+            # 10：实测 DashScope text-embedding-v4 的批量上限会波动（同一次重建里见过 20 和 10
+            # 两种报错阈值），10 是测试中能稳定跑完全部 chunk 的安全值。
+            for offset in range(0, len(chunks), 10):
+                batch = chunks[offset:offset + 10]
                 vectors = await self.client.embeddings([f"{c.heading}\n{c.content}" for c in batch])
                 rows.extend(
-                    (chunk.source, chunk.heading, chunk.content, chunk.digest, json.dumps(vector))
+                    (chunk.source, chunk.heading, chunk.content, chunk.digest, json.dumps(vector), self.client.embedding_model)
                     for chunk, vector in zip(batch, vectors)
                 )
-            self.db.replace_chunks(rows)
+            await self.db.replace_chunks(rows)
+
+    async def _index_matches_current_model(self) -> bool:
+        # 换了 embedding 供应商/模型后，旧向量和新查询向量不在同一个向量空间，
+        # 必须重建索引，不能只看"表里有没有数据"。
+        if not await self.db.chunk_count():
+            return False
+        return await self.db.chunk_embedding_model() == self.client.embedding_model
 
     async def retrieve(self, query: str):
         await self.ensure_index()
         query_vector = (await self.client.embeddings([query]))[0]
-        chunks = self.db.chunks()
-        candidates = sorted(
-            chunks,
-            key=lambda chunk: cosine(query_vector, json.loads(chunk["embedding"])),
-            reverse=True,
-        )[:self.recall]
+        chunks = await self.db.chunks()
+        # 给每个候选片段附上相似度分数（score），供调用方判断检索置信度，
+        # 比如 main.py 里用最高分判断问题是否超出知识库范围。
+        scored = [
+            {**chunk, "score": cosine(query_vector, json.loads(chunk["embedding"]))}
+            for chunk in chunks
+        ]
+        candidates = sorted(scored, key=lambda chunk: chunk["score"], reverse=True)[:self.recall]
         if not self.enable_rerank:
             return candidates[:self.top_n]
 
@@ -61,8 +72,8 @@ class RAGService:
             for chunk in chunks
         )
 
-    def document_catalog(self) -> str:
+    async def document_catalog(self) -> str:
         return "\n".join(
             f"- [{doc['heading'].split(' > ', 1)[0]}]({doc['source']})"
-            for doc in self.db.document_catalog()
+            for doc in await self.db.document_catalog()
         )

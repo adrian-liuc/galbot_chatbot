@@ -1,120 +1,174 @@
 import json
-import sqlite3
-from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
 from uuid import uuid4
+
+from sqlalchemy import ForeignKey, Integer, String, Text, func, select
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.pool import NullPool
+
+# 数据库口子说明：
+# - 这一层完全基于 SQLAlchemy 的异步引擎/会话，没有手写 SQL，也没有绑定具体数据库方言。
+# - 默认连接 SQLite（aiosqlite 驱动），本地零配置即可跑。
+# - 以后要升级成生产用的 PostgreSQL，只需要把 DATABASE_URL 换成
+#   postgresql+asyncpg://user:password@host:5432/dbname（并在 requirements.txt 里加上 asyncpg），
 
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+class Base(DeclarativeBase):
+    pass
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class Message(Base):
+    __tablename__ = "messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conversation_id: Mapped[str] = mapped_column(String, ForeignKey("conversations.id"), nullable=False)
+    role: Mapped[str] = mapped_column(String, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    sources: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class Chunk(Base):
+    __tablename__ = "chunks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source: Mapped[str] = mapped_column(String, nullable=False)
+    heading: Mapped[str] = mapped_column(String, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    embedding: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding_model: Mapped[str] = mapped_column(String, nullable=False, default="")
+
+
 class Database:
-    def __init__(self, path: Path):
-        self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.init()
+    def __init__(self, database_url: str):
+        # SQLite 用 NullPool：连接不复用、用完即关。
+        # 原因：SSE 流式接口的请求经常被客户端中途取消（用户切走/重新提问），
+        # 取消发生在 aiosqlite 操作中途时，连接有可能没能正常归还连接池，
+        # 池子里的连接被占满后，后续请求会卡在"等连接"上——这正是这次排查到的卡顿之一。
+        # NullPool 没有池可占，从根上避免这种攒起来的卡顿；以后换成 PostgreSQL，
+        # 真实连接池更稳定，到时候把这个 NullPool 特例去掉即可（直接用默认池）。
+        # echo=False：生产环境不需要把每条 SQL 都打到日志里
+        pool_kwargs = {"poolclass": NullPool} if database_url.startswith("sqlite") else {}
+        self.engine: AsyncEngine = create_async_engine(database_url, echo=False, **pool_kwargs)
+        self._session_factory = async_sessionmaker(self.engine, expire_on_commit=False)
 
-    @contextmanager
-    def connect(self):
-        conn = sqlite3.connect(self.path)
-        conn.row_factory = sqlite3.Row
-        try:
-            yield conn
-            conn.commit()
-        finally:
-            conn.close()
+    async def init(self) -> None:
+        # 启动时自动建表，SQLite/PostgreSQL 通用，不用手写 DDL
+        async with self.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
 
-    def init(self):
-        with self.connect() as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS conversations (
-                    id TEXT PRIMARY KEY, title TEXT NOT NULL,
-                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS messages (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    conversation_id TEXT NOT NULL, role TEXT NOT NULL,
-                    content TEXT NOT NULL, sources TEXT NOT NULL DEFAULT '[]',
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY(conversation_id) REFERENCES conversations(id)
-                );
-                CREATE TABLE IF NOT EXISTS chunks (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    source TEXT NOT NULL, heading TEXT NOT NULL,
-                    content TEXT NOT NULL, content_hash TEXT NOT NULL UNIQUE,
-                    embedding TEXT NOT NULL
-                );
-                """
-            )
-
-    def create_conversation(self, title: str) -> str:
+    async def create_conversation(self, title: str) -> str:
         cid, timestamp = str(uuid4()), now()
-        with self.connect() as conn:
-            conn.execute("INSERT INTO conversations VALUES (?, ?, ?, ?)", (cid, title[:50], timestamp, timestamp))
+        async with self._session_factory() as session:
+            session.add(Conversation(id=cid, title=title[:50], created_at=timestamp, updated_at=timestamp))
+            await session.commit()
         return cid
 
-    def add_message(
+    async def add_message(
         self,
         cid: str,
         role: str,
         content: str,
         sources: list[str] | None = None,
-    ):
-        with self.connect() as conn:
-            conn.execute(
-                "INSERT INTO messages(conversation_id, role, content, sources, created_at) VALUES(?,?,?,?,?)",
-                (cid, role, content, json.dumps(sources or [], ensure_ascii=False), now()),
+    ) -> None:
+        async with self._session_factory() as session:
+            session.add(
+                Message(
+                    conversation_id=cid,
+                    role=role,
+                    content=content,
+                    sources=json.dumps(sources or [], ensure_ascii=False),
+                    created_at=now(),
+                )
             )
-            conn.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now(), cid))
+            conversation = await session.get(Conversation, cid)
+            if conversation is not None:
+                conversation.updated_at = now()
+            await session.commit()
 
-    def list_conversations(self):
-        with self.connect() as conn:
-            rows = conn.execute("SELECT * FROM conversations ORDER BY updated_at DESC")
-            return [dict(row) for row in rows]
+    async def list_conversations(self) -> list[dict]:
+        async with self._session_factory() as session:
+            result = await session.execute(select(Conversation).order_by(Conversation.updated_at.desc()))
+            return [
+                {"id": c.id, "title": c.title, "created_at": c.created_at, "updated_at": c.updated_at}
+                for c in result.scalars().all()
+            ]
 
-    def messages(self, cid: str):
-        with self.connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, role, content, created_at
-                FROM messages
-                WHERE conversation_id = ?
-                ORDER BY id
-                """,
-                (cid,),
+    async def messages(self, cid: str) -> list[dict]:
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(Message).where(Message.conversation_id == cid).order_by(Message.id)
             )
-            return [dict(row) for row in rows]
+            return [
+                {"id": m.id, "role": m.role, "content": m.content, "created_at": m.created_at}
+                for m in result.scalars().all()
+            ]
 
-    def chunk_count(self) -> int:
-        with self.connect() as conn:
-            return conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+    async def chunk_count(self) -> int:
+        async with self._session_factory() as session:
+            result = await session.execute(select(func.count()).select_from(Chunk))
+            return result.scalar_one()
 
-    def replace_chunks(self, chunks):
-        with self.connect() as conn:
-            conn.execute("DELETE FROM chunks")
-            conn.executemany(
-                "INSERT INTO chunks(source, heading, content, content_hash, embedding) VALUES(?,?,?,?,?)", chunks
+    async def chunk_embedding_model(self) -> str | None:
+        async with self._session_factory() as session:
+            result = await session.execute(select(Chunk.embedding_model).limit(1))
+            return result.scalars().first()
+
+    async def replace_chunks(self, chunks) -> None:
+        async with self._session_factory() as session:
+            await session.execute(Chunk.__table__.delete())
+            session.add_all(
+                Chunk(
+                    source=source,
+                    heading=heading,
+                    content=content,
+                    content_hash=content_hash,
+                    embedding=embedding,
+                    embedding_model=embedding_model,
+                )
+                for source, heading, content, content_hash, embedding, embedding_model in chunks
             )
+            await session.commit()
 
-    def chunks(self):
-        with self.connect() as conn:
-            return [dict(row) for row in conn.execute("SELECT * FROM chunks")]
+    async def chunks(self) -> list[dict]:
+        async with self._session_factory() as session:
+            result = await session.execute(select(Chunk))
+            return [
+                {
+                    "id": c.id,
+                    "source": c.source,
+                    "heading": c.heading,
+                    "content": c.content,
+                    "content_hash": c.content_hash,
+                    "embedding": c.embedding,
+                }
+                for c in result.scalars().all()
+            ]
 
-    def document_catalog(self):
-        with self.connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT chunks.source, chunks.heading
-                FROM chunks
-                JOIN (
-                    SELECT source, MIN(id) AS first_id
-                    FROM chunks
-                    GROUP BY source
-                ) first_chunk ON chunks.id = first_chunk.first_id
-                ORDER BY chunks.source
-                """
+    async def document_catalog(self) -> list[dict]:
+        async with self._session_factory() as session:
+            # 同一个 source 文件取最早出现的 chunk 的标题，作为这篇文档的目录项
+            first_chunk_ids = (
+                select(Chunk.source, func.min(Chunk.id).label("first_id")).group_by(Chunk.source).subquery()
             )
-            return [dict(row) for row in rows]
+            result = await session.execute(
+                select(Chunk.source, Chunk.heading)
+                .join(first_chunk_ids, Chunk.id == first_chunk_ids.c.first_id)
+                .order_by(Chunk.source)
+            )
+            return [{"source": source, "heading": heading} for source, heading in result.all()]

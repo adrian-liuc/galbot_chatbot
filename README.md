@@ -6,13 +6,13 @@
 
 ```text
 backend/app/
-  main.py         HTTP 与 SSE 接口
+  main.py         HTTP、SSE 接口与提示构造
   rag.py          文档检索与目录生成
-  prompts.py      模型提示构造
   db.py           会话、消息与索引存储
-  siliconflow.py  模型服务客户端
+  dashscope.py    模型服务客户端（DashScope）
 
 frontend/src/
+  main.tsx        应用入口
   App.tsx         会话与流式消息状态
   api.ts          API 与 SSE 客户端
   Markdown.tsx    Markdown、代码高亮和文档链接
