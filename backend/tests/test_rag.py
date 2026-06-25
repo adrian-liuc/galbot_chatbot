@@ -3,7 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from app.rag import RAGService
+from app.rag import INDEX_VERSION, RAGService
+
+
+def index_key(model: str = "text-embedding-v4") -> str:
+    return f"{model}:{INDEX_VERSION}"
 
 
 class FakeDB:
@@ -84,7 +88,7 @@ def chunk_row(source, heading, content, vector):
 
 @pytest.mark.asyncio
 async def test_retrieve_returns_empty_when_product_has_no_chunks():
-    db = FakeDB(embedding_model_by_product={"g1": "text-embedding-v4"})
+    db = FakeDB(embedding_model_by_product={"g1": index_key()})
     client = FakeClient(vectors={"query": [1.0, 0.0]})
     rag = RAGService(db, client, {"g1": Path("/unused")})
 
@@ -97,7 +101,7 @@ async def test_retrieve_uses_cached_vectors_after_first_call():
         chunks_by_product={
             "g1": [chunk_row("a.md", "A", "content a", [1.0, 0.0])],
         },
-        embedding_model_by_product={"g1": "text-embedding-v4"},
+        embedding_model_by_product={"g1": index_key()},
     )
     client = FakeClient(vectors={"query": [1.0, 0.0]})
     rag = RAGService(db, client, {"g1": Path("/unused")})
@@ -119,7 +123,7 @@ async def test_retrieve_ranks_by_cosine_and_respects_top_n():
                 chunk_row("c.md", "C", "content c", [0.7, 0.7]),
             ]
         },
-        embedding_model_by_product={"g1": "text-embedding-v4"},
+        embedding_model_by_product={"g1": index_key()},
     )
     client = FakeClient(vectors={"query": [1.0, 0.0]})
     rag = RAGService(db, client, {"g1": Path("/unused")}, enable_rerank=False, recall=5, top_n=2)
@@ -143,7 +147,7 @@ async def test_retrieve_keyword_fallback_rescues_low_vector_score_match():
                 chunk_row("e.md", "E", "无关内容4", [0.97, 0.03]),
             ]
         },
-        embedding_model_by_product={"g1": "text-embedding-v4"},
+        embedding_model_by_product={"g1": index_key()},
     )
     client = FakeClient(vectors={"比心怎么实现": [1.0, 0.0]})
     rag = RAGService(db, client, {"g1": Path("/unused")}, enable_rerank=False, recall=5, top_n=1)
@@ -160,7 +164,7 @@ async def test_retrieve_is_isolated_per_product():
             "g1": [chunk_row("overview.md", "Title", "g1 content", [1.0, 0.0])],
             "s1": [chunk_row("overview.md", "Title", "s1 content", [1.0, 0.0])],
         },
-        embedding_model_by_product={"g1": "text-embedding-v4", "s1": "text-embedding-v4"},
+        embedding_model_by_product={"g1": index_key(), "s1": index_key()},
     )
     client = FakeClient(vectors={"query": [1.0, 0.0]})
     rag = RAGService(db, client, {"g1": Path("/unused"), "s1": Path("/unused")}, top_n=5)
@@ -176,7 +180,7 @@ async def test_retrieve_is_isolated_per_product():
 async def test_ensure_index_skips_rebuild_when_model_matches():
     db = FakeDB(
         chunks_by_product={"g1": [chunk_row("a.md", "A", "content a", [1.0, 0.0])]},
-        embedding_model_by_product={"g1": "text-embedding-v4"},
+        embedding_model_by_product={"g1": index_key()},
     )
     client = FakeClient(embedding_model="text-embedding-v4")
     rag = RAGService(db, client, {"g1": Path("/unused")})
@@ -205,8 +209,8 @@ async def test_ensure_index_rebuilds_on_model_mismatch(tmp_path: Path):
     assert len(db.replace_calls) == 1
     product, rows = db.replace_calls[0]
     assert product == "g1"
-    assert rows[0][5] == "new-model"
-    assert await db.chunk_embedding_model("g1") == "new-model"
+    assert rows[0][5] == index_key("new-model")
+    assert await db.chunk_embedding_model("g1") == index_key("new-model")
 
 
 @pytest.mark.asyncio
@@ -219,7 +223,7 @@ async def test_rerank_enabled_uses_client_order_not_cosine_order():
                 chunk_row("c.md", "C", "content c", [0.7, 0.7]),
             ]
         },
-        embedding_model_by_product={"g1": "text-embedding-v4"},
+        embedding_model_by_product={"g1": index_key()},
     )
     # cosine order would be A, C, B - rerank deliberately returns the opposite-ish order
     client = FakeClient(vectors={"query": [1.0, 0.0]}, rerank_indices=[2, 0])

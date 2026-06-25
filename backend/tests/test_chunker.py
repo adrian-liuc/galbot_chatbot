@@ -10,6 +10,19 @@ def write(root: Path, relpath: str, content: str) -> Path:
     return path
 
 
+def write_png(root: Path, relpath: str, width: int, height: int) -> Path:
+    path = root / relpath
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + b"\x00\x00\x00\rIHDR"
+        + width.to_bytes(4, "big")
+        + height.to_bytes(4, "big")
+        + b"\x08\x02\x00\x00\x00\x00\x00\x00\x00"
+    )
+    return path
+
+
 def test_splits_on_headings_and_tracks_nesting(tmp_path: Path):
     path = write(
         tmp_path,
@@ -122,3 +135,41 @@ def test_image_normalization_leaves_external_and_anchor_refs_untouched(tmp_path:
 
     assert "https://example.com/a.png" in chunks[0].content
     assert "(#section)" in chunks[0].content
+
+
+def test_qr_placeholder_image_is_removed_but_regular_images_stay(tmp_path: Path):
+    path = write(
+        tmp_path,
+        "manual/guide.md",
+        "# T\n"
+        "![](assets/step.jpg)\n\n"
+        "正常步骤图说明\n\n"
+        "![](assets/question.jpg)\n\n"
+        "设备安装、启动视频演示，可扫描二维码查看。\n",
+    )
+
+    chunks = split_markdown(path, tmp_path, "g1")
+
+    assert "<manual/assets/step.jpg>" in chunks[0].content
+    assert "question.jpg" not in chunks[0].content
+    assert "设备安装、启动视频演示" in chunks[0].content
+
+
+def test_small_standalone_manual_icons_are_removed(tmp_path: Path):
+    write_png(tmp_path, "manual/assets/warn.png", 97, 103)
+    write_png(tmp_path, "manual/assets/diagram.png", 500, 300)
+    path = write(
+        tmp_path,
+        "manual/guide.md",
+        "# T\n"
+        "![](assets/warn.png)\n\n"
+        "注意：保持安全距离。\n\n"
+        "![](assets/diagram.png)\n\n"
+        "连接图说明。\n",
+    )
+
+    chunks = split_markdown(path, tmp_path, "g1")
+
+    assert "warn.png" not in chunks[0].content
+    assert "<manual/assets/diagram.png>" in chunks[0].content
+    assert "注意：保持安全距离。" in chunks[0].content

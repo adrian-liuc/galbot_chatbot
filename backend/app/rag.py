@@ -10,6 +10,7 @@ from .chunker import load_chunks
 logger = logging.getLogger("app.rag")
 
 RRF_K = 60
+INDEX_VERSION = "chunker-v2"
 
 
 def _normalize_rows(matrix: np.ndarray) -> np.ndarray:
@@ -45,6 +46,10 @@ class RAGService:
         self._locks = {product: asyncio.Lock() for product in products}
         self._cache: dict[str, tuple[np.ndarray, list[dict]]] = {}
 
+    @property
+    def _index_key(self) -> str:
+        return f"{self.client.embedding_model}:{INDEX_VERSION}"
+
     async def ensure_index(self, product: str):
         if await self._index_matches_current_model(product):
             return
@@ -58,7 +63,7 @@ class RAGService:
                 batch = chunks[offset:offset + 10]
                 vectors = await self._embed_with_retry([f"{c.heading}\n{c.content}" for c in batch])
                 rows.extend(
-                    (chunk.source, chunk.heading, chunk.content, chunk.digest, json.dumps(vector), self.client.embedding_model)
+                    (chunk.source, chunk.heading, chunk.content, chunk.digest, json.dumps(vector), self._index_key)
                     for chunk, vector in zip(batch, vectors)
                 )
             await self.db.replace_chunks(product, rows)
@@ -78,7 +83,7 @@ class RAGService:
     async def _index_matches_current_model(self, product: str) -> bool:
         if not await self.db.chunk_count(product):
             return False
-        return await self.db.chunk_embedding_model(product) == self.client.embedding_model
+        return await self.db.chunk_embedding_model(product) == self._index_key
 
     async def _vectors(self, product: str) -> tuple[np.ndarray, list[dict]]:
         if product not in self._cache:
