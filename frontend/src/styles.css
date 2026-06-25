@@ -239,7 +239,7 @@ main {
 }
 
 .welcome {
-  padding-top: 11vh;
+  padding-top: 10vh;
   text-align: center;
 }
 
@@ -268,27 +268,29 @@ main {
 }
 
 .welcome p {
-  margin-bottom: 34px;
+  margin-bottom: 20px;
   color: var(--text-muted);
 }
 
 .suggestions {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 12px;
-  text-align: left;
+  display: flex;
+  max-width: 680px;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin: 0 auto;
 }
 
 .suggestions button {
-  display: flex;
-  min-height: 76px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 0 13px;
   border: 1px solid #343043;
-  border-radius: 12px;
+  border-radius: 999px;
   background: var(--surface-soft);
   color: #eeebf4;
+  font-size: 14px;
+  line-height: 1;
   transition: border-color .18s ease, background .18s ease, transform .18s ease;
 }
 
@@ -299,7 +301,10 @@ main {
 }
 
 .suggestions span {
-  color: #9a74ff;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .message {

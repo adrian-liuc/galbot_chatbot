@@ -5,23 +5,24 @@ import Markdown from './Markdown'
 import type { Conversation, Message, Product } from './api'
 
 const DEFAULT_SUGGESTIONS = [
-  '如何初始化 GalbotRobot？',
-  '如何读取头部相机的 RGB 数据？',
-  '给出设置头部关节角度的 Python 示例',
+  'G1 如何开箱开机？',
+  'G1 如何进行网络配置？',
+  '遥操主从臂设备怎么安装？',
+  '遥操机器人的具体步骤',
 ]
 
 const PRODUCT_SUGGESTIONS: Record<string, string[]> = {
   g1: [
-    '如何修改相机分辨率？',
-    '如何检查关节是否正常？',
-    '机器人比心的 demo 怎么做的？',
-    '扬声器没声音怎么办？',
+    'G1 如何开箱开机？',
+    'G1 如何进行网络配置？',
+    '遥操主从臂设备怎么安装？',
+    '遥操机器人的具体步骤',
   ],
   s1: [
-    '如何修改相机分辨率？',
+    'S1 如何开箱开机？',
+    'S1 如何进行网络配置？',
     '如何检查关节是否正常？',
-    '机器人比心的 demo 怎么做的？',
-    '扬声器没声音怎么办？',
+    '遥操机器人的具体步骤',
   ],
 }
 
@@ -252,7 +253,7 @@ export default function App() {
               <div className="suggestions">
                 {suggestions.map((suggestion) => (
                   <button key={suggestion} onClick={() => void send(suggestion)}>
-                    {suggestion}<span>→</span>
+                    <span>{suggestion}</span>
                   </button>
                 ))}
               </div>
