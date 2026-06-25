@@ -17,6 +17,8 @@ const PRODUCT_SUGGESTIONS: Record<string, string[]> = {
     'G1 如何进行网络配置？',
     '遥操主从臂设备怎么安装？',
     '遥操机器人的具体步骤',
+    '比心的 Demo 怎么实现？',
+    '急停按钮怎么用？',
   ],
   s1: [
     'S1 如何开箱开机？',
