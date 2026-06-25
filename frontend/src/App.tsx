@@ -22,7 +22,7 @@ const PRODUCT_SUGGESTIONS: Record<string, string[]> = {
     'S1 如何开箱开机？',
     'S1 如何进行网络配置？',
     '如何检查关节是否正常？',
-    '遥操机器人的具体步骤',
+    '如何修改相机分辨率？',
   ],
 }
 
