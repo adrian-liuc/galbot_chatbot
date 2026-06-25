@@ -1,0 +1,56 @@
+[
+  {
+    "query": "如何设置手臂运行轨迹",
+    "product": "g1",
+    "expected_sources": ["tutorials.md"],
+    "note": "Example9. 复杂多路点轨迹规划；也可能合理命中 Example2. 手臂操控"
+  },
+  {
+    "query": "我看教程有个比心的案例，怎么弄",
+    "product": "g1",
+    "expected_sources": ["tutorials.md"],
+    "note": "Example1. 机器人的基础控制；之前因为整段 chunk 被代码稀释漏召回过，见 rag.py 关键词兜底"
+  },
+  {
+    "query": "头部正弦波的案例怎么弄",
+    "product": "g1",
+    "expected_sources": null,
+    "note": "g1 文档里没有这个案例（只有 s1 的 fake_vla 用 np.sin 写了头部俯仰角运动）；这条没有标准答案，用来检查会不会硬凑一个不相关文档当答案"
+  },
+  {
+    "query": "获取相机数据怎么弄",
+    "product": "g1",
+    "expected_sources": ["tutorials.md"],
+    "note": "Example4. 传感器数据获取"
+  },
+  {
+    "query": "获取电池还有多少",
+    "product": "g1",
+    "expected_sources": ["api_python_reference.md", "api_cpp_reference.md"],
+    "note": "获取电池管理信息函数，Python/C++ 参考文档都有同名函数，命中任一个都算对"
+  },
+  {
+    "query": "机器人关节无法运动怎么办",
+    "product": "g1",
+    "expected_sources": ["troubleshooting.md"],
+    "note": "机器人关节无法运动"
+  },
+  {
+    "query": "机器人扬声器没声音怎么办",
+    "product": "g1",
+    "expected_sources": ["troubleshooting.md"],
+    "note": "机器人扬声器无声音/启用音频服务 galbot_vtn"
+  },
+  {
+    "query": "机器人SN号在哪看",
+    "product": "g1",
+    "expected_sources": ["troubleshooting.md"],
+    "note": "如何查看机器 SN 号"
+  },
+  {
+    "query": "急停按钮有什么用",
+    "product": "g1",
+    "expected_sources": ["troubleshooting.md"],
+    "note": "机器人紧急开关（急停按钮）说明"
+  }
+]
