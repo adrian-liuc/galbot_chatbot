@@ -5,9 +5,6 @@ import httpx
 
 
 class DashScopeClient:
-    """阿里云 DashScope（百炼）客户端。chat/embeddings 走 OpenAI 兼容模式；
-    rerank 是 DashScope 自己的原生接口，路径和返回结构都不一样，单独处理。"""
-
     def __init__(self, api_key: str, llm_model: str, embedding_model: str, rerank_model: str):
         self.llm_model = llm_model
         self.embedding_model, self.rerank_model = embedding_model, rerank_model
@@ -37,8 +34,6 @@ class DashScopeClient:
                 data = line[6:]
                 if data == "[DONE]":
                     break
-                # 有些模型流式输出的最后一块只带 usage 统计，choices 是空列表（不是缺省 key），
-                # 不能假定 choices 非空。
                 choices = json.loads(data).get("choices") or [{}]
                 delta = choices[0].get("delta", {}).get("content")
                 if delta:

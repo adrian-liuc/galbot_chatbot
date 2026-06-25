@@ -80,24 +80,18 @@ function resolveLocalAnchor(href: string, docsBaseUrl: string) {
 function resolveHref(href: string, label: string, docsBaseUrl: string, manualBaseUrls: Record<string, string>) {
   const sdkLabelUrl = sdkDocFromLabel(label, docsBaseUrl)
 
-  // 页面里没有真实锚点可跳，原样放行只会把地址栏弄脏（见 #how-to-xxx 这类模型自引用链接），
-  // 当成死链接处理，和其他解析失败的链接一致。
   if (href.startsWith('#')) return sdkLabelUrl ?? resolveLocalAnchor(href, docsBaseUrl)
 
   const documentLink = href.match(/^(?:\.\/)?([^#]+)\.md(#[^\s]*)?$/i)
   if (documentLink) {
     const segments = documentLink[1].split('/')
     if (segments.some((segment) => segment === '..')) return '#'
-    // SDK 文档（zh/ 下）都是平铺的单层文件名；带路径分隔符的 .md 来自说明书一类
-    // 本地整理的文档（见 chunker._doc_source），文件夹名对应官网的另一套地址（manualBaseUrls），
-    // 不能套用 docsBaseUrl。说明书右侧小目录锚点不稳定，这里只保留跳转到说明书大目录。
     if (segments.length > 1) {
       if (sdkLabelUrl) return sdkLabelUrl
       const manualUrl = manualBaseUrls[segments[0]]
       if (!manualUrl) return '#'
       return manualUrl
     }
-    // 没配置该产品的文档站地址时，宁可链接失效也不瞎拼一个跳转地址。
     if (!docsBaseUrl) return '#'
     const path = segments.join('/').replace(/\/index$/i, '')
     return `${docsBaseUrl}/${path}${documentLink[2] || ''}`
@@ -117,23 +111,17 @@ function resolveHref(href: string, label: string, docsBaseUrl: string, manualBas
 }
 
 function resolveImageSrc(src: string, imageBaseUrl: string) {
-  // 绝对地址（外链图片）直接放行，协议不在白名单内的（如 javascript:）拒绝。
   try {
     const url = new URL(src)
     return EXTERNAL_PROTOCOLS.has(url.protocol) ? src : ''
   } catch {
-    // 不是绝对 URL，按相对路径处理：后端入库前已经把图片路径统一改写成相对
-    // "产品根目录"的路径（不管原文档用 ./image/xxx.png 还是 assets/xxx.jpg），
-    // 这里只要拼上 image_base_url 即可，不用关心图片来自哪个子目录。
+    if (!imageBaseUrl) return ''
+    const segments = src.replace(/^\.\//, '').split('/')
+    if (segments.some((segment) => segment === '..' || segment === '')) return ''
+    return `${imageBaseUrl}/${segments.map(encodeURIComponent).join('/')}`
   }
-  if (!imageBaseUrl) return ''
-  const segments = src.replace(/^\.\//, '').split('/')
-  if (segments.some((segment) => segment === '..' || segment === '')) return ''
-  return `${imageBaseUrl}/${segments.map(encodeURIComponent).join('/')}`
 }
 
-// 渲染器按产品创建：不同产品的文档链接/图片要解析到不同的 base url，
-// 不能用一个挂在模块作用域上的单例渲染器。
 function createRenderer(docsBaseUrl: string, imageBaseUrl: string, manualBaseUrls: Record<string, string>) {
   const renderer = new marked.Renderer()
 

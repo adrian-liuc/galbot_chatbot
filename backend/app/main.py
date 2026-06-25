@@ -38,8 +38,6 @@ BLOCKED_MESSAGE = "这个问题我不方便回答，换一个跟 SDK 开发相�
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
     conversation_id: str | None = None
-    # 只在新建会话时生效；续聊的产品归属以会话落库的 product 为准，
-    # 不信任客户端重复传入的值（见 chat_stream 里的取值逻辑）。
     product: str | None = None
 
 
@@ -54,8 +52,6 @@ def build_user_prompt(question: str, catalog: str, context: str) -> str:
 
 
 async def rewrite_query(question: str, history: list[dict], product: str) -> str:
-    # 敏感判断故意不带历史（原因见 _is_sensitive_question 的取舍），改写则需要历史辅助，
-    # 两次调用互不依赖对方的输出，所以并发跑而不是排队等，省掉一次往返延迟。
     if not history:
         return BLOCKED_MARKER if await _is_sensitive_question(question) else question
 
@@ -105,8 +101,6 @@ async def _is_sensitive_question(question: str) -> bool:
             return BLOCKED_MARKER in (result or "")
         except Exception:
             if attempt == 1:
-                # 判断失败时不拦截，避免网络抽风把所有提问都拦掉；
-                # 生成模型本身仍受 SYSTEM_PROMPT 约束，不会因为漏判而失控。
                 return False
 
 
@@ -125,7 +119,6 @@ rag = RAGService(
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    # Database.__init__ 只是创建了连接引擎，真正建表要在事件循环里 await
     await db.init()
     yield
     await client.aclose()
@@ -139,14 +132,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# 文档里的图片用相对路径引用，原图只在本机 KNOWLEDGE_DIR 下；入库前 chunker 已经把这些
-# 相对路径统一改写成相对"产品根目录"的路径（不管图片实际放在 zh/image/ 还是某篇说明书
-# 自己的 assets/ 子目录下），所以这里按产品整体挂一个静态目录就够，不用按子目录分别配置。
-# 挂在 /api 下而不是站点根：复用现有的 "/api 转发到后端" 部署/开发代理配置，不用额外配置。
 image_base_urls: dict[str, str] = {}
-# 模型引用说明书章节时偶尔不会照抄目录里已经拼好的整条链接，而是自己拿文档级 .md 路径
-# 加一个 #章节名 拼出新地址（那条地址前端解析不出真实页面）；把"文件夹名 -> 官网地址"也
-# 透出给前端，让 Markdown.tsx 在遇到这种情况时能按文件夹名兜底解析，而不是直接判定死链接。
 manual_base_urls: dict[str, dict[str, str]] = {}
 for _product, _root in settings.products.items():
     app.mount(f"/api/static/{_product}", StaticFiles(directory=_root))
@@ -209,8 +195,6 @@ async def chat_stream(request: ChatRequest):
         if product is None:
             raise HTTPException(404, "会话不存在")
     else:
-        # product 未传时退到第一个产品（目前是 g1），让还没接入产品选择的旧客户端
-        # 不必跟着这次后端改动一起改，前后端可以分开提交。
         product = request.product or next(iter(settings.products), None)
         if product not in settings.products:
             raise HTTPException(400, "缺少有效的 product，可选值见 /api/products")
@@ -227,7 +211,6 @@ async def chat_stream(request: ChatRequest):
             yield event("status", {"content": "正在理解问题..."})
             search_query = await rewrite_query(request.message, history, product)
 
-            # 敏感内容判断每一轮都生效（不只是第一句）。
             if search_query == BLOCKED_MARKER:
                 answer = BLOCKED_MESSAGE
                 yield event("delta", {"content": answer})

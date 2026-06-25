@@ -10,8 +10,6 @@ const DEFAULT_SUGGESTIONS = [
   '给出设置头部关节角度的 Python 示例',
 ]
 
-// 按产品给不同的示例问题，覆盖运动控制、导航、双臂协同等不同能力，
-// 而不是三条换个型号名字的关节设置问题——切换产品时看得出示例真的变了。
 const PRODUCT_SUGGESTIONS: Record<string, string[]> = {
   g1: [
     '如何修改相机分辨率？',
@@ -54,11 +52,7 @@ export default function App() {
   const suggestions = (currentProduct && PRODUCT_SUGGESTIONS[currentProduct.id]) ?? DEFAULT_SUGGESTIONS
 
   const refreshConversations = useCallback(async () => {
-    try {
-      setConversations(await getConversations())
-    } catch {
-      // The chat remains usable when history refresh fails.
-    }
+    getConversations().then(setConversations).catch(() => undefined)
   }, [])
 
   const updateLastAssistant = useCallback((update: (message: Message) => Message) => {
@@ -119,8 +113,6 @@ export default function App() {
   const selectProduct = (id: string) => {
     if (loading) return
     if (id !== selectedProductId && currentId !== null) {
-      // 切换产品 = 开一个新会话，而不是在老会话里混进另一个产品的上下文；
-      // 旧会话留在历史里，没有被清掉。
       setCurrentId(null)
       setMessages([])
       setInput('')
@@ -144,9 +136,6 @@ export default function App() {
       emptyMessage('assistant'),
     ])
 
-    // 每个 SSE token 到达都会触发一次 setState，进而让 Markdown 把累积到目前为止的
-    // 全部内容重新解析、重新高亮一遍——答案越长（尤其是代码块多的回答）单次渲染越贵，
-    // 越往后越卡。这里把 token 先攒住，按帧合并成一次更新，减少渲染次数。
     let pendingDelta = ''
     let flushHandle: number | null = null
 
