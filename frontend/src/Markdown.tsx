@@ -122,6 +122,11 @@ function resolveImageSrc(src: string, imageBaseUrl: string) {
   }
 }
 
+function manualUrlForImage(src: string, manualBaseUrls: Record<string, string>) {
+  const decodedSrc = decodeURIComponent(src)
+  return Object.entries(manualBaseUrls).find(([folder]) => decodedSrc.includes(`/${folder}/`))?.[1] ?? ''
+}
+
 function createRenderer(docsBaseUrl: string, imageBaseUrl: string, manualBaseUrls: Record<string, string>) {
   const renderer = new marked.Renderer()
 
@@ -158,9 +163,38 @@ function createRenderer(docsBaseUrl: string, imageBaseUrl: string, manualBaseUrl
     const safeSrc = resolveImageSrc(href, imageBaseUrl)
     if (!safeSrc) return escapeHtml(text)
     const titleAttribute = title ? ` title="${escapeHtml(title)}"` : ''
-    return `<img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(text)}"${titleAttribute} loading="lazy">`
+    const manualUrl = manualUrlForImage(safeSrc, manualBaseUrls)
+    const manualAttribute = manualUrl ? ` data-manual-url="${escapeHtml(manualUrl)}"` : ''
+    return `<img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(text)}"${titleAttribute}${manualAttribute} loading="lazy">`
   }
   return renderer
+}
+
+function enhanceManualCallouts(root: HTMLDivElement) {
+  root.querySelectorAll<HTMLImageElement>('img[data-manual-url]').forEach((image) => {
+    const imageBlock = image.closest('p')
+    const textBlock = imageBlock?.nextElementSibling
+    const text = textBlock?.textContent || ''
+    if (!imageBlock || !(textBlock instanceof HTMLParagraphElement)) return
+    if (!/二维码|视频演示/.test(text)) return
+
+    const wrapper = document.createElement('div')
+    wrapper.className = 'manual-callout'
+    imageBlock.before(wrapper)
+    imageBlock.className = 'manual-callout-icon'
+    textBlock.className = 'manual-callout-copy'
+    wrapper.append(imageBlock, textBlock)
+
+    if (!textBlock.querySelector('.manual-callout-link')) {
+      const link = document.createElement('a')
+      link.className = 'manual-callout-link'
+      link.href = image.dataset.manualUrl || '#'
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      link.textContent = '打开原文档'
+      textBlock.append(link)
+    }
+  })
 }
 
 marked.setOptions({ gfm: true, breaks: true })
@@ -186,6 +220,8 @@ export default function Markdown({
   useEffect(() => {
     const root = rootRef.current
     if (!root) return
+
+    enhanceManualCallouts(root)
 
     root.querySelectorAll<HTMLButtonElement>('[data-copy-code]').forEach((button) => {
       button.onclick = async () => {

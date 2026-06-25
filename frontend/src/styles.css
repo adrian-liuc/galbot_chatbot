@@ -427,6 +427,45 @@ main {
   border: 1px solid #3a3546;
 }
 
+.manual-callout {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 18px;
+  align-items: center;
+  max-width: 720px;
+  margin: 18px 0;
+  padding: 18px 22px;
+  border: 1px solid #dedbe8;
+  border-radius: 8px;
+  background: #f4f3f6;
+  color: #33313a;
+}
+
+.manual-callout .manual-callout-icon,
+.manual-callout .manual-callout-copy {
+  margin: 0;
+}
+
+.manual-callout img {
+  width: 76px;
+  max-height: 76px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.manual-callout .manual-callout-copy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  align-items: center;
+  font-weight: 600;
+}
+
+.manual-callout-link {
+  white-space: nowrap;
+}
+
 .markdown a:hover {
   color: #c0adff;
   text-decoration-color: currentColor;
