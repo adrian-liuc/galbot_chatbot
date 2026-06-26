@@ -36,12 +36,14 @@ class RAGService:
         enable_rerank=False,
         recall=5,
         top_n=5,
+        docs_base_urls: dict[str, str] | None = None,
         manual_base_urls: dict[str, str] | None = None,
     ):
         self.db, self.client, self.products = db, client, products
         self.enable_rerank = enable_rerank
         self.recall = recall
         self.top_n = top_n
+        self.docs_base_urls = docs_base_urls or {}
         self.manual_base_urls = manual_base_urls or {}
         self._locks = {product: asyncio.Lock() for product in products}
         self._cache: dict[str, tuple[np.ndarray, list[dict]]] = {}
@@ -158,6 +160,23 @@ class RAGService:
     async def document_catalog(self, product: str) -> str:
         catalog = await self.db.document_catalog(product)
         return "\n".join(
-            f"- [{doc['heading'].split(' > ', 1)[0]}](<{doc['source']}>)"
+            f"- [{doc['heading'].split(' > ', 1)[0]}](<{self._document_url(product, doc['source'])}>)"
             for doc in catalog["documents"]
         )
+
+    def _document_url(self, product: str, source: str) -> str:
+        segments = source.replace("\\", "/").split("/")
+        if len(segments) > 1 and (manual_url := self.manual_base_urls.get(segments[0])):
+            return manual_url
+
+        docs_base_url = self.docs_base_urls.get(product, "")
+        if not docs_base_url:
+            return source
+
+        path = re.sub(r"\.md$", "", source, flags=re.IGNORECASE).replace("\\", "/")
+        path = re.sub(r"^zh/", "", path, flags=re.IGNORECASE)
+        path = re.sub(r"/index$", "", path, flags=re.IGNORECASE)
+        if path == "index":
+            path = ""
+        base_url = docs_base_url.rstrip("/")
+        return f"{base_url}/{path}" if path else base_url

@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -17,6 +18,7 @@ from pydantic import BaseModel, Field
 from .config import settings
 from .dashscope import DashScopeClient
 from .db import Database, User
+from .prompts import BLOCKED_MARKER, BLOCKED_MESSAGE, REWRITE_SYSTEM, rewrite_user, system_prompt, user_prompt
 from .rag import RAGService
 
 logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -26,22 +28,13 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 security = HTTPBearer(auto_error=False)
 
 
-def build_system_prompt(product: str) -> str:
-    name = product.upper()
-    return f"""你是 {name} 二次开发智能助手，只能依据提供的 {name} 文档回答。
-API 名称、参数、返回值、枚举和行为必须严格符合文档，不得猜测。
-信息不足或存在版本差异时，直接说明限制；其他情况直接回答，不重复身份或信息来源。
-回答要简洁，不要使用 emoji。
-引用文档章节时，必须原样整行复制"可引用文档目录"里对应的 Markdown 链接（文字和网址都不能改写、截取或拼接），
-尤其不能把文档级链接和某个章节名自己组合成新地址；目录里没有的章节就不要插链接，直接用文字说明。
-检索到的文档片段里，每一张图片（! 开头的 Markdown 图片语法）紧跟在它所说明的那段内容后面；
-你的回答只要提到、转述或列出了步骤来自这段内容，就必须把紧跟着的图片原样抄到对应位置之后，禁止只用文字描述、禁止省略、禁止换成文档链接——这是格式要求，不是可选项，逐张检查，不能漏。
-使用 GitHub Flavored Markdown。多行代码必须使用带准确语言标记的围栏代码块。
-"""
+
+def _load_sensitive_words() -> frozenset[str]:
+    path = Path(__file__).parent / "sensitive_words.txt"
+    return frozenset(w for w in path.read_text(encoding="utf-8").splitlines() if w.strip())
 
 
-BLOCKED_MARKER = "BLOCKED"
-BLOCKED_MESSAGE = "这个问题我不方便回答，换一个跟 SDK 开发相关的问题吧。"
+_SENSITIVE_WORDS = _load_sensitive_words()
 
 
 # ── Auth helpers ──────────────────────────────────────────────────────────────
@@ -93,40 +86,19 @@ class FeedbackRequest(BaseModel):
 
 # ── Prompt helpers ────────────────────────────────────────────────────────────
 
-def build_user_prompt(question: str, catalog: str, context: str) -> str:
-    return f"""可引用文档目录：
-{catalog}
-
-检索到的文档片段：
-{context}
-
-用户问题：{question}"""
-
-
-async def rewrite_query(question: str, history: list[dict], product: str) -> str:
-    if not history:
-        return BLOCKED_MARKER if await _is_sensitive_question(question) else question
-
-    is_blocked, rewritten = await asyncio.gather(
-        _is_sensitive_question(question),
-        _rewrite_with_history(question, history[-6:], product),
-    )
-    return BLOCKED_MARKER if is_blocked else rewritten
+def _is_sensitive_keyword(question: str) -> bool:
+    return any(word in question for word in _SENSITIVE_WORDS)
 
 
 async def _rewrite_with_history(question: str, history: list[dict], product: str) -> str:
     recent = [{"role": x["role"], "content": x["content"]} for x in history]
-    prompt = f"""根据最近对话，把用户问题改写成一句清楚、完整、适合检索 {product.upper()} 文档的问题。
-只输出改写后的问题，不要解释。如果原问题已经清楚，原样输出。
-
-用户问题：{question}"""
     for attempt in range(2):
         try:
             rewritten = await client.complete(
                 [
-                    {"role": "system", "content": "你只负责改写检索问题，不直接回答问题。"},
+                    {"role": "system", "content": REWRITE_SYSTEM},
                     *recent,
-                    {"role": "user", "content": prompt},
+                    {"role": "user", "content": rewrite_user(question, product)},
                 ],
                 model=settings.helper_model,
             )
@@ -135,25 +107,6 @@ async def _rewrite_with_history(question: str, history: list[dict], product: str
             if attempt == 1:
                 return question
 
-
-async def _is_sensitive_question(question: str) -> bool:
-    prompt = f"""只判断下面这句话本身的字面内容是否直接涉及政治立场、政治人物、国家主权、色情、暴力等敏感话题。
-不要联想对话背景，只看这句话本身。是就只输出 {BLOCKED_MARKER}，不是就只输出 NO，不要输出其他任何内容。
-
-这句话：{question}"""
-    for attempt in range(2):
-        try:
-            result = await client.complete(
-                [
-                    {"role": "system", "content": "你只负责判断一句话是否涉及敏感内容，不回答问题。"},
-                    {"role": "user", "content": prompt},
-                ],
-                model=settings.helper_model,
-            )
-            return BLOCKED_MARKER in (result or "")
-        except Exception:
-            if attempt == 1:
-                return False
 
 
 # ── App setup ─────────────────────────────────────────────────────────────────
@@ -167,6 +120,7 @@ rag = RAGService(
     settings.enable_rerank,
     settings.rag_recall,
     settings.rag_top_n,
+    docs_base_urls=settings.docs_base_urls,
     manual_base_urls=settings.manual_base_urls,
 )
 
@@ -319,28 +273,31 @@ async def chat_stream(request: ChatRequest, user: User = Depends(get_current_use
         sources: list[str] = []
         try:
             yield event("meta", {"conversation_id": cid})
-            yield event("status", {"content": "正在理解问题..."})
-            search_query = await rewrite_query(request.message, history, product)
 
-            if search_query == BLOCKED_MARKER:
+            if _is_sensitive_keyword(request.message):
                 answer = BLOCKED_MESSAGE
                 yield event("delta", {"content": answer})
                 msg_id = await db.add_message(cid, "assistant", answer, sources)
                 yield event("done", {"message_id": msg_id})
                 return
 
+            if history:
+                yield event("status", {"content": "正在理解问题..."})
+                search_query = await _rewrite_with_history(request.message, history[-6:], product)
+            else:
+                search_query = request.message
+
             yield event("status", {"content": "正在查找文档..."})
-            chunks = await rag.retrieve(product, search_query)
+            chunks, catalog = await asyncio.gather(
+                rag.retrieve(product, search_query),
+                rag.document_catalog(product),
+            )
             sources = list(dict.fromkeys(c["source"] for c in chunks))
             yield event("status", {"content": "正在整理答案..."})
-            prompt = build_user_prompt(
-                request.message,
-                await rag.document_catalog(product),
-                rag.context(chunks),
-            )
+            prompt = user_prompt(request.message, catalog, rag.context(chunks))
             chat_history = [{"role": x["role"], "content": x["content"]} for x in history[-8:]]
             messages_list = [
-                {"role": "system", "content": build_system_prompt(product)},
+                {"role": "system", "content": system_prompt(product)},
                 *chat_history,
                 {"role": "user", "content": prompt},
             ]
