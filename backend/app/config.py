@@ -37,18 +37,14 @@ DEFAULT_MANUAL_BASE_URLS = {
 
 
 class Settings:
-    project_dir = PROJECT_DIR
-    knowledge_dir = Path(os.getenv("KNOWLEDGE_DIR", "/home/galbot/下载/chatbot_knowledge_md"))
+    knowledge_dir = Path(os.getenv("KNOWLEDGE_DIR", str(PROJECT_DIR / "chatbot_knowledge_md")))
     products = discover_products(knowledge_dir)
     docs_base_urls = {
         product: os.getenv(f"DOCS_BASE_URL_{product.upper()}", DEFAULT_DOCS_BASE_URLS.get(product, ""))
         for product in products
     }
     manual_base_urls = DEFAULT_MANUAL_BASE_URLS
-    database_url = os.getenv(
-        "DATABASE_URL",
-        f"sqlite+aiosqlite:///{PROJECT_DIR / 'data' / 'assistant.db'}",
-    )
+    database_url = os.getenv("DATABASE_URL", "postgresql+asyncpg://postgres:postgres@localhost:5432/chatbot")
     dashscope_api_key = os.getenv("DASHSCOPE_API_KEY", "")
     llm_model = os.getenv("LLM_MODEL", "deepseek-v4-flash")
     helper_model = os.getenv("HELPER_MODEL", "qwen-flash")
@@ -59,7 +55,7 @@ class Settings:
     rag_top_n = int(os.getenv("RAG_TOP_N", "5"))
     cors_allow_origins = [
         origin.strip()
-        for origin in os.getenv("CORS_ALLOW_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
+        for origin in os.getenv("CORS_ALLOW_ORIGINS", "http://localhost:8998,http://127.0.0.1:8998").split(",")
         if origin.strip()
     ]
     log_level = os.getenv("LOG_LEVEL", "INFO")

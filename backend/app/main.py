@@ -6,25 +6,24 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
+import bcrypt
 import jwt
 from fastapi import Depends, FastAPI, HTTPException, Security
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
-from passlib.context import CryptContext
 from pydantic import BaseModel, Field
 
 from .config import settings
 from .dashscope import DashScopeClient
 from .db import Database, User
-from .prompts import BLOCKED_MARKER, BLOCKED_MESSAGE, REWRITE_SYSTEM, rewrite_user, system_prompt, user_prompt
+from .prompts import BLOCKED_MESSAGE, HELPER_SYSTEM, rewrite_user, system_prompt, user_prompt
 from .rag import RAGService
 
 logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("app")
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 security = HTTPBearer(auto_error=False)
 
 
@@ -71,7 +70,7 @@ async def get_current_user(
 
 class AuthRequest(BaseModel):
     username: str = Field(min_length=2, max_length=40)
-    password: str = Field(min_length=6, max_length=100)
+    password: str = Field(min_length=6, max_length=72)
 
 
 class ChatRequest(BaseModel):
@@ -91,13 +90,13 @@ def _is_sensitive_keyword(question: str) -> bool:
 
 
 async def _rewrite_with_history(question: str, history: list[dict], product: str) -> str:
-    recent = [{"role": x["role"], "content": x["content"]} for x in history]
+    messages = [{"role": x["role"], "content": x["content"]} for x in history]
     for attempt in range(2):
         try:
             rewritten = await client.complete(
                 [
-                    {"role": "system", "content": REWRITE_SYSTEM},
-                    *recent,
+                    {"role": "system", "content": HELPER_SYSTEM},
+                    *messages,
                     {"role": "user", "content": rewrite_user(question, product)},
                 ],
                 model=settings.helper_model,
@@ -106,6 +105,7 @@ async def _rewrite_with_history(question: str, history: list[dict], product: str
         except Exception:
             if attempt == 1:
                 return question
+    return question
 
 
 
@@ -151,11 +151,11 @@ app.add_middleware(
 )
 
 image_base_urls: dict[str, str] = {}
-manual_base_urls: dict[str, dict[str, str]] = {}
+product_manuals: dict[str, dict[str, str]] = {}
 for _product, _root in settings.products.items():
     app.mount(f"/api/static/{_product}", StaticFiles(directory=_root))
     image_base_urls[_product] = f"/api/static/{_product}"
-    manual_base_urls[_product] = {
+    product_manuals[_product] = {
         entry.name: settings.manual_base_urls[entry.name]
         for entry in _root.iterdir()
         if entry.is_dir() and entry.name in settings.manual_base_urls
@@ -170,8 +170,8 @@ def event(name: str, data: dict) -> str:
 
 @app.post("/api/auth/register")
 async def register(request: AuthRequest):
-    password_hash = pwd_context.hash(request.password)
-    user = await db.create_user(request.username, password_hash)
+    password_hash = await asyncio.to_thread(bcrypt.hashpw, request.password.encode(), bcrypt.gensalt())
+    user = await db.create_user(request.username, password_hash.decode())
     if not user:
         raise HTTPException(400, "用户名已存在")
     token = create_token(user.id)
@@ -181,7 +181,7 @@ async def register(request: AuthRequest):
 @app.post("/api/auth/login")
 async def login(request: AuthRequest):
     user = await db.get_user_by_username(request.username)
-    if not user or not pwd_context.verify(request.password, user.password_hash):
+    if not user or not await asyncio.to_thread(bcrypt.checkpw, request.password.encode(), user.password_hash.encode()):
         raise HTTPException(401, "用户名或密码错误")
     token = create_token(user.id)
     return {"token": token, "username": user.username}
@@ -202,7 +202,7 @@ async def products():
             "label": product.upper(),
             "docs_base_url": settings.docs_base_urls[product],
             "image_base_url": image_base_urls.get(product),
-            "manual_base_urls": manual_base_urls.get(product, {}),
+            "manual_base_urls": product_manuals.get(product, {}),
         }
         for product in settings.products
     ]
@@ -281,6 +281,7 @@ async def chat_stream(request: ChatRequest, user: User = Depends(get_current_use
     async def generate():
         answer = ""
         sources: list[str] = []
+        msg_saved = False
         try:
             yield event("meta", {"conversation_id": cid})
 
@@ -288,6 +289,7 @@ async def chat_stream(request: ChatRequest, user: User = Depends(get_current_use
                 answer = BLOCKED_MESSAGE
                 yield event("delta", {"content": answer})
                 msg_id = await db.add_message(cid, "assistant", answer, sources)
+                msg_saved = True
                 yield event("done", {"message_id": msg_id})
                 return
 
@@ -315,19 +317,24 @@ async def chat_stream(request: ChatRequest, user: User = Depends(get_current_use
                 answer += token
                 yield event("delta", {"content": token})
             msg_id = await db.add_message(cid, "assistant", answer, sources)
+            msg_saved = True
             yield event("done", {"message_id": msg_id})
         except asyncio.CancelledError:
-            if answer:
-                await db.add_message(cid, "assistant", answer, sources)
             raise
         except Exception as exc:
             logger.exception("chat_stream failed conversation_id=%s product=%s", cid, product)
-            if answer:
-                await db.add_message(cid, "assistant", answer, sources)
             yield event("error", {"message": f"请求失败：{type(exc).__name__}"})
+        finally:
+            if not msg_saved and answer:
+                await db.add_message(cid, "assistant", answer, sources)
 
     return StreamingResponse(
         generate(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+_frontend_dist = Path(__file__).parent.parent.parent / "frontend" / "dist"
+if _frontend_dist.exists():
+    app.mount("/", StaticFiles(directory=_frontend_dist, html=True), name="frontend")
