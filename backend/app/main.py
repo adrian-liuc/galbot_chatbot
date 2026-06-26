@@ -125,9 +125,19 @@ rag = RAGService(
 )
 
 
+async def _warmup(product: str):
+    try:
+        await rag.ensure_index(product)
+        await rag._vectors(product)
+        logger.info("cache warmed product=%s", product)
+    except Exception:
+        logger.exception("warmup failed product=%s", product)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await db.init()
+    await asyncio.gather(*[_warmup(p) for p in settings.products])
     yield
     await client.aclose()
 

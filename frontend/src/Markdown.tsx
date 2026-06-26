@@ -15,25 +15,49 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   shell: 'bash',
 }
 const SDK_DOC_BY_TITLE: Record<string, string> = {
+  'Galbot SDK': '',
   产品概述: 'overview',
+  环境部署: 'installation_and_configuration',
   安装与配置: 'installation_and_configuration',
   系统要求: 'installation_system_requirements',
   术语说明: 'installation_terminology',
   版本兼容性检查: 'installation_version_compatibility',
   'PC端部署 - Ubuntu': 'installation_pc_ubuntu',
+  'PC 端部署 - Ubuntu': 'installation_pc_ubuntu',
   'PC端部署 - WSL2': 'installation_pc_wsl2',
+  'PC 端部署 - WSL2': 'installation_pc_wsl2',
   'PC端部署 - VMWare': 'installation_pc_vmware',
+  'PC端部署 - VMware': 'installation_pc_vmware',
+  'PC 端部署 - VMWare': 'installation_pc_vmware',
+  'PC 端部署 - VMware': 'installation_pc_vmware',
   PC端部署: 'installation_pc_deployment',
+  'PC 端部署': 'installation_pc_deployment',
   机器人端部署: 'installation_robot_deployment',
+  '机器人 端部署': 'installation_robot_deployment',
   Docker部署: 'installation_docker_deployment',
   'Docker 部署': 'installation_docker_deployment',
   入门教程: 'tutorials',
+  PythonAPI参考: 'api_python_reference',
+  'Python API参考': 'api_python_reference',
+  'Python API 参考': 'api_python_reference',
+  'Python API 参考 - G1 机器': 'api_python_reference',
+  'Python API 参考 - G1 机器人': 'api_python_reference',
+  'Python API 参考 - S1 机器': 'api_python_reference',
+  'Python API 参考 - S1 机器人': 'api_python_reference',
+  'C++API参考': 'api_cpp_reference',
+  'C++ API参考': 'api_cpp_reference',
+  'C++ API 参考': 'api_cpp_reference',
+  'C++ API 参考 - G1 机器': 'api_cpp_reference',
+  'C++ API 参考 - G1 机器人': 'api_cpp_reference',
+  'C++ API 参考 - S1 机器': 'api_cpp_reference',
+  'C++ API 参考 - S1 机器人': 'api_cpp_reference',
   'Python 示例': 'examples_python',
   'C++ 示例': 'examples_cpp',
   常规操作: 'routine_operations',
   故障排除: 'troubleshooting',
   'Galbot SDK 许可证': 'license',
 }
+const SDK_DOC_PATHS = new Set(Object.values(SDK_DOC_BY_TITLE))
 
 hljs.registerLanguage('bash', bash)
 hljs.registerLanguage('cpp', cpp)
@@ -61,13 +85,40 @@ function stripManualHash(href: string, manualBaseUrls: Record<string, string>) {
 }
 
 function sdkDocUrl(docsBaseUrl: string, path: string, fragment = '') {
-  return docsBaseUrl ? `${docsBaseUrl}/${path}${fragment}` : '#'
+  if (!docsBaseUrl) return '#'
+  return path ? `${docsBaseUrl}/${path}${fragment}` : docsBaseUrl
 }
 
 function sdkDocFromLabel(label: string, docsBaseUrl: string) {
-  const normalized = label.trim()
+  const normalized = label.trim().replace(/\s+/g, ' ')
   const match = Object.entries(SDK_DOC_BY_TITLE).find(([title]) => normalized.includes(title))
   return match ? sdkDocUrl(docsBaseUrl, match[1]) : null
+}
+
+function sdkDocFromPath(path: string, docsBaseUrl: string) {
+  const normalized = path
+    .replace(/^\.?\//, '')
+    .replace(/^zh\//, '')
+    .replace(/\.md$/i, '')
+    .replace(/\/index$/i, '')
+  const sdkPath = normalized === 'index' ? '' : normalized
+  return SDK_DOC_PATHS.has(sdkPath) ? sdkDocUrl(docsBaseUrl, sdkPath) : null
+}
+
+function manualDocFromLabel(label: string, manualBaseUrls: Record<string, string>) {
+  const normalized = label.trim()
+  const entries = Object.entries(manualBaseUrls)
+  if (!entries.length) return null
+
+  const matchFolder = (pattern: RegExp) => entries.find(([folder]) => pattern.test(folder))?.[1] ?? null
+  if (/API|SDK|示例|example|examples|reference|参数|返回值|函数|方法|get_|set_|GripperState|GalbotRobot/i.test(normalized)) {
+    return null
+  }
+  if (/TM01|遥操|主从臂|手柄|主臂/.test(normalized)) return matchFolder(/TM01|遥操|主从臂/i)
+  if (/开箱|装箱|开机|网络配置|电池充电|有线充电|充电桩|保养|维护|使用环境|胶块|泡沫/.test(normalized)) {
+    return matchFolder(/快速使用手册|G1/i) ?? matchFolder(/S1/i) ?? entries[0][1]
+  }
+  return null
 }
 
 function resolveLocalAnchor(href: string, docsBaseUrl: string) {
@@ -79,11 +130,19 @@ function resolveLocalAnchor(href: string, docsBaseUrl: string) {
 
 function resolveHref(href: string, label: string, docsBaseUrl: string, manualBaseUrls: Record<string, string>) {
   const sdkLabelUrl = sdkDocFromLabel(label, docsBaseUrl)
+  const manualLabelUrl = manualDocFromLabel(label, manualBaseUrls)
 
-  if (href.startsWith('#')) return sdkLabelUrl ?? resolveLocalAnchor(href, docsBaseUrl)
+  if (href.startsWith('#')) {
+    if (sdkLabelUrl) return sdkLabelUrl
+    if (manualLabelUrl) return manualLabelUrl
+    return resolveLocalAnchor(href, docsBaseUrl)
+  }
 
   const documentLink = href.match(/^(?:\.\/)?([^#]+)\.md(#[^\s]*)?$/i)
   if (documentLink) {
+    const sdkPathUrl = sdkDocFromPath(documentLink[1], docsBaseUrl)
+    if (sdkPathUrl) return sdkPathUrl
+
     const segments = documentLink[1].split('/')
     if (segments.some((segment) => segment === '..')) return '#'
     if (segments.length > 1) {
@@ -94,7 +153,7 @@ function resolveHref(href: string, label: string, docsBaseUrl: string, manualBas
     }
     if (!docsBaseUrl) return '#'
     const path = segments.join('/').replace(/\/index$/i, '')
-    return `${docsBaseUrl}/${path}${documentLink[2] || ''}`
+    return `${docsBaseUrl}/${path}`
   }
 
   try {
@@ -102,7 +161,9 @@ function resolveHref(href: string, label: string, docsBaseUrl: string, manualBas
     if (!EXTERNAL_PROTOCOLS.has(url.protocol)) return '#'
     if (url.hostname === 'developer.galbot.com') {
       if (sdkLabelUrl) return sdkLabelUrl
-      return stripManualHash(href, manualBaseUrls)
+      if (manualLabelUrl) return manualLabelUrl
+      url.hash = ''
+      return stripManualHash(url.toString(), manualBaseUrls)
     }
     return EXTERNAL_PROTOCOLS.has(url.protocol) ? href : '#'
   } catch {
@@ -152,6 +213,7 @@ function createRenderer(docsBaseUrl: string, imageBaseUrl: string, manualBaseUrl
   renderer.link = function ({ href, title, tokens }) {
     const label = tokens.map((token) => 'text' in token ? String(token.text) : '').join('')
     const safeHref = resolveHref(href, label, docsBaseUrl, manualBaseUrls)
+    if (safeHref === '#') return `<span>${this.parser.parseInline(tokens)}</span>`
     const titleAttribute = title ? ` title="${escapeHtml(title)}"` : ''
     const isExternal = /^https?:/i.test(safeHref)
     const externalAttributes = isExternal ? ' target="_blank" rel="noopener noreferrer"' : ''
