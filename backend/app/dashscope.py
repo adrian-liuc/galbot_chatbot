@@ -5,9 +5,6 @@ import httpx
 
 
 class DashScopeClient:
-    """阿里云 DashScope（百炼）客户端。chat/embeddings 走 OpenAI 兼容模式；
-    rerank 是 DashScope 自己的原生接口，路径和返回结构都不一样，单独处理。"""
-
     def __init__(self, api_key: str, llm_model: str, embedding_model: str, rerank_model: str):
         self.llm_model = llm_model
         self.embedding_model, self.rerank_model = embedding_model, rerank_model
@@ -19,8 +16,8 @@ class DashScopeClient:
     async def aclose(self):
         await self._client.aclose()
 
-    async def complete(self, messages: list[dict], temperature: float = 0.0) -> str:
-        payload = {"model": self.llm_model, "messages": messages, "temperature": temperature}
+    async def complete(self, messages: list[dict], temperature: float = 0.0, model: str | None = None) -> str:
+        payload = {"model": model or self.llm_model, "messages": messages, "temperature": temperature}
         response = await self._client.post("/compatible-mode/v1/chat/completions", json=payload, timeout=25)
         response.raise_for_status()
         return response.json()["choices"][0]["message"]["content"].strip()
@@ -37,7 +34,8 @@ class DashScopeClient:
                 data = line[6:]
                 if data == "[DONE]":
                     break
-                delta = json.loads(data).get("choices", [{}])[0].get("delta", {}).get("content")
+                choices = json.loads(data).get("choices") or [{}]
+                delta = choices[0].get("delta", {}).get("content")
                 if delta:
                     yield delta
 
