@@ -282,22 +282,40 @@ export default function Markdown({
   useEffect(() => {
     const root = rootRef.current
     if (!root) return
-
     enhanceManualCallouts(root)
-
-    root.querySelectorAll<HTMLButtonElement>('[data-copy-code]').forEach((button) => {
-      button.onclick = async () => {
-        const code = button.closest('.code-shell')?.querySelector('code')?.textContent || ''
-        try {
-          await navigator.clipboard.writeText(code)
-          button.textContent = '已复制'
-        } catch {
-          button.textContent = '复制失败'
-        }
-        window.setTimeout(() => { button.textContent = '复制' }, 1200)
-      }
-    })
   }, [html])
+
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+
+    const handleCopy = async (e: MouseEvent) => {
+      const button = (e.target as Element).closest<HTMLButtonElement>('[data-copy-code]')
+      if (!button) return
+      const code = button.closest('.code-shell')?.querySelector('code')?.textContent ?? ''
+      try {
+        if (navigator.clipboard) {
+          await navigator.clipboard.writeText(code)
+        } else {
+          const ta = document.createElement('textarea')
+          ta.value = code
+          ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0'
+          document.body.appendChild(ta)
+          ta.focus()
+          ta.select()
+          document.execCommand('copy')
+          document.body.removeChild(ta)
+        }
+        button.textContent = '已复制'
+      } catch {
+        button.textContent = '复制失败'
+      }
+      window.setTimeout(() => { button.textContent = '复制' }, 1200)
+    }
+
+    root.addEventListener('click', handleCopy)
+    return () => root.removeEventListener('click', handleCopy)
+  }, [])
 
   return <div className="markdown" ref={rootRef} dangerouslySetInnerHTML={{ __html: html }} />
 }

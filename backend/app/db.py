@@ -2,11 +2,9 @@ import json
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import ForeignKey, Integer, String, Text, UniqueConstraint, func, select, text
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy import ForeignKey, Integer, String, Text, UniqueConstraint, func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy.pool import NullPool
 
 
 def now() -> str:
@@ -74,41 +72,15 @@ class Chunk(Base):
 
 class Database:
     def __init__(self, database_url: str):
-        pool_kwargs = {"poolclass": NullPool} if database_url.startswith("sqlite") else {}
-        self.engine: AsyncEngine = create_async_engine(database_url, echo=False, **pool_kwargs)
+        self.engine: AsyncEngine = create_async_engine(
+            database_url, echo=False,
+            pool_size=10, max_overflow=20, pool_pre_ping=True, pool_recycle=3600,
+        )
         self._session_factory = async_sessionmaker(self.engine, expire_on_commit=False)
 
     async def init(self) -> None:
         async with self.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-            await self._migrate_product_column(conn)
-            await self._migrate_product_index(conn)
-            await self._migrate_user_id_column(conn)
-
-    async def _migrate_product_column(self, conn) -> None:
-        if conn.engine.dialect.name != "sqlite":
-            return
-        for table, default in (("conversations", "g1"), ("chunks", "")):
-            result = await conn.execute(text(f"PRAGMA table_info({table})"))
-            columns = {row[1] for row in result.fetchall()}
-            if "product" in columns:
-                continue
-            await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN product TEXT NOT NULL DEFAULT '{default}'"))
-            if table == "chunks":
-                await conn.execute(text("DELETE FROM chunks"))
-
-    async def _migrate_product_index(self, conn) -> None:
-        if conn.engine.dialect.name != "sqlite":
-            return
-        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_chunks_product ON chunks(product)"))
-
-    async def _migrate_user_id_column(self, conn) -> None:
-        if conn.engine.dialect.name != "sqlite":
-            return
-        result = await conn.execute(text("PRAGMA table_info(conversations)"))
-        columns = {row[1] for row in result.fetchall()}
-        if "user_id" not in columns:
-            await conn.execute(text("ALTER TABLE conversations ADD COLUMN user_id TEXT"))
 
     # ── Auth ──────────────────────────────────────────────────────────────────
 
@@ -161,20 +133,21 @@ class Database:
         content: str,
         sources: list[str] | None = None,
     ) -> int:
+        timestamp = now()
         async with self._session_factory() as session:
             msg = Message(
                 conversation_id=cid,
                 role=role,
                 content=content,
                 sources=json.dumps(sources or [], ensure_ascii=False),
-                created_at=now(),
+                created_at=timestamp,
             )
             session.add(msg)
             await session.flush()
             msg_id = msg.id
             conversation = await session.get(Conversation, cid)
             if conversation is not None:
-                conversation.updated_at = now()
+                conversation.updated_at = timestamp
             await session.commit()
         return msg_id
 
@@ -201,7 +174,13 @@ class Database:
                 select(Message).where(Message.conversation_id == cid).order_by(Message.id)
             )
             return [
-                {"id": m.id, "role": m.role, "content": m.content, "created_at": m.created_at}
+                {
+                    "id": m.id,
+                    "role": m.role,
+                    "content": m.content,
+                    "sources": json.loads(m.sources),
+                    "created_at": m.created_at,
+                }
                 for m in result.scalars().all()
             ]
 
@@ -209,16 +188,15 @@ class Database:
 
     async def upsert_feedback(self, message_id: int, user_id: str, vote: int) -> None:
         async with self._session_factory() as session:
-            stmt = sqlite_insert(Feedback).values(
-                message_id=message_id,
-                user_id=user_id,
-                vote=vote,
-                created_at=now(),
-            ).on_conflict_do_update(
-                index_elements=["message_id", "user_id"],
-                set_={"vote": vote, "created_at": now()},
+            result = await session.execute(
+                select(Feedback).where(Feedback.message_id == message_id, Feedback.user_id == user_id)
             )
-            await session.execute(stmt)
+            existing = result.scalars().first()
+            if existing:
+                existing.vote = vote
+                existing.created_at = now()
+            else:
+                session.add(Feedback(message_id=message_id, user_id=user_id, vote=vote, created_at=now()))
             await session.commit()
 
     async def delete_feedback(self, message_id: int, user_id: str) -> None:
@@ -291,7 +269,7 @@ class Database:
                 for c in result.scalars().all()
             ]
 
-    async def document_catalog(self, product: str) -> dict:
+    async def document_catalog(self, product: str) -> list[dict]:
         async with self._session_factory() as session:
             first_chunk_ids = (
                 select(Chunk.source, func.min(Chunk.id).label("first_id"))
@@ -299,17 +277,9 @@ class Database:
                 .group_by(Chunk.source)
                 .subquery()
             )
-            documents = await session.execute(
+            result = await session.execute(
                 select(Chunk.source, Chunk.heading)
                 .join(first_chunk_ids, Chunk.id == first_chunk_ids.c.first_id)
                 .order_by(Chunk.source)
             )
-            chapters = await session.execute(
-                select(Chunk.source, Chunk.heading)
-                .where(Chunk.product == product, Chunk.source.contains("/"))
-                .order_by(Chunk.source, Chunk.id)
-            )
-            return {
-                "documents": [{"source": source, "heading": heading} for source, heading in documents.all()],
-                "chapters": [{"source": source, "heading": heading} for source, heading in chapters.all()],
-            }
+            return [{"source": source, "heading": heading} for source, heading in result.all()]

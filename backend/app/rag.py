@@ -10,7 +10,7 @@ from .chunker import load_chunks
 logger = logging.getLogger("app.rag")
 
 RRF_K = 60
-INDEX_VERSION = "chunker-v2"
+CHUNK_FORMAT_VERSION = "chunker-v2"
 
 
 def _normalize_rows(matrix: np.ndarray) -> np.ndarray:
@@ -50,7 +50,7 @@ class RAGService:
 
     @property
     def _index_key(self) -> str:
-        return f"{self.client.embedding_model}:{INDEX_VERSION}"
+        return f"{self.client.embedding_model}:{CHUNK_FORMAT_VERSION}"
 
     async def ensure_index(self, product: str):
         if await self._index_matches_current_model(product):
@@ -151,17 +151,21 @@ class RAGService:
         return [candidates[i] for i in indices]
 
     @staticmethod
-    def context(chunks) -> str:
-        return "\n\n".join(
-            f"[参考文件: {chunk['source']} | {chunk['heading']}]\n{chunk['content']}"
-            for chunk in chunks
-        )
+    def context(chunks, max_total_chars: int = 6000) -> str:
+        parts, total = [], 0
+        for chunk in chunks:
+            entry = f"[参考文件: {chunk['source']} | {chunk['heading']}]\n{chunk['content']}"
+            if total + len(entry) > max_total_chars and parts:
+                break
+            parts.append(entry)
+            total += len(entry)
+        return "\n\n".join(parts)
 
     async def document_catalog(self, product: str) -> str:
-        catalog = await self.db.document_catalog(product)
+        docs = await self.db.document_catalog(product)
         return "\n".join(
             f"- [{doc['heading'].split(' > ', 1)[0]}](<{self._document_url(product, doc['source'])}>)"
-            for doc in catalog["documents"]
+            for doc in docs
         )
 
     def _document_url(self, product: str, source: str) -> str:

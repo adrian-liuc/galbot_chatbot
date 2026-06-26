@@ -91,7 +91,7 @@ def _drop_decorative_manual_images(lines: list[str], root: Path, manual: bool) -
     return result
 
 
-def split_markdown(path: Path, root: Path, product: str, max_chars: int = 7000) -> list[Chunk]:
+def split_markdown(path: Path, root: Path, product: str, max_chars: int = 3000) -> list[Chunk]:
     source = _doc_source(path, root)
     lines = _normalize_images(path.read_text(encoding="utf-8"), path, root).splitlines(keepends=True)
     lines = _drop_decorative_manual_images(lines, root, manual=not path.is_relative_to(root / "zh"))
@@ -118,7 +118,7 @@ def split_markdown(path: Path, root: Path, product: str, max_chars: int = 7000) 
         buffer.append(line)
         buffer_chars += len(line)
         can_split = not in_fence and not line.lstrip().startswith(("|", "- ", "* ", ">"))
-        if buffer_chars >= max_chars and can_split:
+        if (buffer_chars >= max_chars and can_split) or buffer_chars >= max_chars * 2:
             flush()
     flush()
     return chunks
